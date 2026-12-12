@@ -27,6 +27,7 @@ import viper.silver.dependencyAnalysis.{OriginType, StringDependencyAnalysisSour
 import viper.silver.parser.PUnknown
 
 import scala.annotation.unused
+import scala.collection.mutable
 
 trait StateConsolidationRules extends SymbolicExecutionRules {
   def consolidate(s: State, v: Verifier): State
@@ -195,32 +196,79 @@ class DefaultStateConsolidator(protected val config: Config) extends StateConsol
     val sepIdentifier = v.symbExLog.openScope(mergeLog)
     // bookkeeper.heapMergeIterations += 1
 
-    val initial = (fr, destChunks, Seq[Chunk](), InsertionOrderedSet[Term]())
+    // Small batches do not amortize scanning the destination and building an index.
+    val index = Option.when(newChunks.size >= 16)(new MergeChunkIndex(destChunks))
+    var mergedChunks = destChunks
+    var newlyAddedChunks = List.empty[Chunk]
+    var functionRecorder = fr
+    var snapshotEqualities = InsertionOrderedSet[Term]()
 
-    val result = newChunks.foldLeft(initial) { case ((fr1, accMergedChunks, accNewChunks, accSnapEqs), nextChunk) =>
-      /* accMergedChunks: already merged chunks
-       * accNewChunks: newly added chunks
-       * accSnapEqs: collected snapshot equalities
-       * nextChunk: current chunk from the sequence of new chunks/of chunks to merge into the
-       *           sequence of destination chunks
-       */
+    newChunks.foreach { nextChunk =>
       val analysisInfos = v.decider.defaultAnalysisInfos.withInfo(StringDependencyAnalysisSourceInfo.createUnique("state_consolidation"), OriginType.Internal)
-      findMatchingChunk(accMergedChunks, nextChunk, v, analysisInfos) match {
-        case Some(ch) =>
-          val resMerge = mergeChunks(fr1, s, ch, nextChunk, qvars, v, analysisInfos)
-
-          resMerge match {
-            case Some((fr2, newChunk, snapEq)) =>
-              (fr2, newChunk +: accMergedChunks.filterNot(_ == ch), newChunk +: accNewChunks, accSnapEqs ++ snapEq)
-            case None =>
-              (fr1, nextChunk +: accMergedChunks, nextChunk +: accNewChunks, accSnapEqs)
+      val candidates = index.fold[Iterable[Chunk]](mergedChunks)(_.candidates(nextChunk))
+      val added = findMatchingChunk(candidates, nextChunk, v, analysisInfos) match {
+        case Some(matched) =>
+          mergeChunks(functionRecorder, s, matched, nextChunk, qvars, v, analysisInfos) match {
+            case Some((updatedRecorder, merged, snapEqs)) =>
+              functionRecorder = updatedRecorder
+              snapshotEqualities = snapshotEqualities ++ snapEqs
+              index match {
+                case Some(i) => i.remove(matched)
+                case None => mergedChunks = mergedChunks.filterNot(_ == matched)
+              }
+              merged
+            case None => nextChunk
           }
-        case None =>
-          (fr1, nextChunk +: accMergedChunks, nextChunk +: accNewChunks, accSnapEqs)
+        case None => nextChunk
       }
+      index match {
+        case Some(i) => i.prepend(added)
+        case None => mergedChunks = added +: mergedChunks
+      }
+      newlyAddedChunks = added :: newlyAddedChunks
     }
     v.symbExLog.closeScope(sepIdentifier)
-    result
+    (functionRecorder, index.fold(mergedChunks)(_.result()), newlyAddedChunks, snapshotEqualities)
+  }
+
+  /** Buckets are read in heap order; map iteration never determines the order of solver probes. */
+  private final class MergeChunkIndex(initial: Seq[Chunk]) {
+    private final class Entry(val chunk: Chunk) {
+      var live = true
+    }
+
+    // Appending here is prepending to the heap; dead entries are skipped only when materializing.
+    private val newestLast = mutable.ArrayBuffer.empty[Entry]
+    private val byId = mutable.HashMap.empty[ChunkIdentifer, List[Entry]]
+    initial.reverseIterator.foreach(prepend)
+
+    def prepend(chunk: Chunk): Unit = {
+      val entry = new Entry(chunk)
+      newestLast += entry
+      chunk match {
+        case ch: GeneralChunk => byId.update(ch.id, entry :: byId.getOrElse(ch.id, Nil))
+        case _ =>
+      }
+    }
+
+    def candidates(chunk: Chunk): Iterable[Chunk] = chunk match {
+      case ch: GeneralChunk => byId.getOrElse(ch.id, Nil).map(_.chunk)
+      case _ => Nil
+    }
+
+    def remove(chunk: Chunk): Unit = chunk match {
+      case ch: GeneralChunk =>
+        // Consolidation removes every equal occurrence, not just the first candidate.
+        val remaining = byId(ch.id).filterNot { entry =>
+          val remove = entry.chunk == chunk
+          if (remove) entry.live = false
+          remove
+        }
+        byId.update(ch.id, remaining)
+      case _ => throw new IllegalArgumentException("Only general chunks can be merged")
+    }
+
+    def result(): Seq[Chunk] = newestLast.reverseIterator.filter(_.live).map(_.chunk).toVector
   }
 
   private def findMatchingChunk(chunks: Iterable[Chunk], chunk: Chunk, v: Verifier, analysisInfos: AnalysisInfos): Option[Chunk] = {

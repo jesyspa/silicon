@@ -1,0 +1,39 @@
+field key: Ref
+field value: Int
+field slot0: Int
+field slot1: Int
+field slot2: Int
+field slot3: Int
+field slot4: Int
+field slot5: Int
+field slot6: Int
+field slot7: Int
+field slot8: Int
+field slot9: Int
+field slot10: Int
+field slot11: Int
+field slot12: Int
+field slot13: Int
+field slot14: Int
+field slot15: Int
+
+method ___silicon_hack510_consolidate_state()
+
+method mergesAfterSnapshotEquality(x: Ref, y: Ref) {
+  inhale acc(x.key, 1/2)
+  var a: Ref := x.key
+  inhale acc(a.value, 1/2)
+  inhale acc(y.key, 1/2)
+  var b: Ref := y.key
+  inhale acc(b.value, 1/2)
+  inhale acc(x.slot0) && acc(x.slot1) && acc(x.slot2) && acc(x.slot3)
+  inhale acc(x.slot4) && acc(x.slot5) && acc(x.slot6) && acc(x.slot7)
+  inhale acc(x.slot8) && acc(x.slot9) && acc(x.slot10) && acc(x.slot11)
+  inhale acc(x.slot12) && acc(x.slot13) && acc(x.slot14) && acc(x.slot15)
+  inhale x == y
+  // Only after merging the key chunks does the solver know that the value chunks alias.
+  ___silicon_hack510_consolidate_state()
+  assert a == b
+  assert perm(a.value) == write
+  exhale acc(a.value)
+}
