@@ -21,6 +21,7 @@ import viper.silicon.state.terms._
 import viper.silicon.state.terms.perms.{BigPermSum, IsPositive}
 import viper.silicon.state.terms.predef.`?r`
 import viper.silicon.state.terms.utils.consumeExactRead
+import viper.silicon.state.utils.substituteSharedVariables
 import viper.silicon.supporters.functions.{FunctionRecorder, NoopFunctionRecorder}
 import viper.silicon.utils.ast.{BigAnd, buildMinExp}
 import viper.silicon.utils.freshSnap
@@ -300,6 +301,11 @@ trait QuantifiedChunkSupport extends SymbolicExecutionRules {
 }
 
 object quantifiedChunkSupporter extends QuantifiedChunkSupport {
+  // Counterexamples and exact-amount function verification can accumulate inline
+  // permission remainders. Ordinary functions only check for read access.
+  private def hasInlinePermissionRemainders(s: State): Boolean =
+    Verifier.config.counterexample.toOption.isDefined ||
+      (s.functionRecorder != NoopFunctionRecorder && Verifier.config.respectFunctionPrePermAmounts())
 
   /* Chunk creation */
 
@@ -565,14 +571,21 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
 
         // Create a replacement map for rewriting e(r_1, r_2, ...) to e(first(s), second(s), ...),
         // including necessary sort wrapper applications
-        val snapToCodomainTermsSubstitution: Map[Term, Term] =
-        codomainQVars.zip(fromSnapTree(qvar, codomainQVars)).to(Map)
+        val snapToCodomainTermsSubstitution: Map[Var, Term] =
+          codomainQVars.zip(fromSnapTree(qvar, codomainQVars)).to(Map)
+
+        val preserveSharing = hasInlinePermissionRemainders(s)
 
         // Rewrite c(r_1, r_2, ...) to c(first(s), second(s), ...)
         val transformedOptSmDomainDefinitionCondition =
           optSmDomainDefinitionCondition.map(_.replace(snapToCodomainTermsSubstitution))
 
-        (qvar, transformedOptSmDomainDefinitionCondition, (ch: QuantifiedBasicChunk) => IsPositive(ch.perm).replace(snapToCodomainTermsSubstitution))
+        val permIsPositive = (ch: QuantifiedBasicChunk) => {
+          val term = IsPositive(ch.perm)
+          if (preserveSharing) substituteSharedVariables(term, snapToCodomainTermsSubstitution)
+          else term.replace(snapToCodomainTermsSubstitution)
+        }
+        (qvar, transformedOptSmDomainDefinitionCondition, permIsPositive)
     }
 
     val (domainTerm, hasDomain) = resource match {
@@ -744,6 +757,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
                                   v: Verifier,
                                   optQVarsInstantiations: Option[Seq[Term]])
                                  : Unit = {
+      val preserveSharing = hasInlinePermissionRemainders(s)
 
       if (s.smDomainNeeded) {
         optQVarsInstantiations match {
@@ -762,7 +776,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             val comment = "Definitional axioms for snapshot map domain (instantiated)"
             v.decider.prover.comment(comment)
             // TODO: Avoid cast to Quantification
-            v.decider.assume(smDef.domainDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations)),
+            v.decider.assume(smDef.domainDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations, preserveSharing)),
               Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)), enforceAssumption = false, analysisInfos=analysisInfos)
         }
       }
@@ -783,7 +797,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
           val comment = "Definitional axioms for snapshot map values (instantiated)"
           v.decider.prover.comment(comment)
           // TODO: Avoid cast to Quantification
-          v.decider.assume(smDef.valueDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations)),
+          v.decider.assume(smDef.valueDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations, preserveSharing)),
             Option.when(debugOn)(DebugExp.createInstance(comment, true)), enforceAssumption = false, analysisInfos=analysisInfos)
       }
     }
@@ -1729,12 +1743,12 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
         // ME: Update: Actually, it seems better to use macros even with the API since Silicon terms can grow so large
         // that e.g. the instantiate call in createPermissionConstraintAndDepletedCheck takes forever, before even
         // converting to a Z3 term.
-        // During function verification, we should not define macros, since they could contain resullt, which is not
+        // During function verification, we should not define macros, since they could contain result, which is not
         // defined elsewhere.
         // Inline pTaken (instead of defining a macro) when a counterexample is requested, so that the
         // chunk's permission term contains proper permission arithmetic the counterexample machinery
         // can evaluate, rather than an opaque macro application.
-        val declareMacro = s.functionRecorder == NoopFunctionRecorder && Verifier.config.counterexample.toOption.isEmpty // && !Verifier.config.useFlyweight
+        val declareMacro = s.functionRecorder == NoopFunctionRecorder && Verifier.config.counterexample.toOption.isEmpty
 
         val permsProvided = ch.perm
         val permsProvidedExp = ch.permExp

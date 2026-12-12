@@ -782,11 +782,14 @@ class Quantification private[terms] (val q: Quantifier, /* TODO: Rename */
     Quantification(q, vars, body, triggers, name, isGlobal, weight)
   }
 
-  def instantiate(terms: Seq[Term]): Term = {
+  def instantiate(terms: Seq[Term]): Term = instantiate(terms, preserveSharing = false)
+
+  private[silicon] def instantiate(terms: Seq[Term], preserveSharing: Boolean): Term = {
     assert(terms.length == vars.length,
            s"Cannot instantiate a quantifier binding ${vars.length} variables with ${terms.length} terms")
 
-    body.replace(vars, terms)
+    if (preserveSharing) state.utils.substituteSharedVariables(body, toMap(vars.zip(terms)))
+    else body.replace(vars, terms)
   }
 
   lazy val stringRepresentation = s"$q ${vars.mkString(",")} :: $body"

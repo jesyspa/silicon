@@ -150,6 +150,36 @@ package object utils {
     case HeapsOverlap(h1, m1, h2, m2) => h1 :: m1 :: h2 :: m2 :: Nil
   }
 
+  /** Simultaneous substitution through a shared term, with one memo per root.
+    * Do not introduce sharing around mutable heap aliases or around quantifiers,
+    * whose constructor rewrites triggers in a separate traversal.
+    */
+  private[silicon] def substituteSharedVariables(root: Term, replacements: viper.silicon.Map[Var, Term]): Term = {
+    if (replacements.isEmpty) return root
+
+    val memo = new java.util.IdentityHashMap[Term, Term]()
+    var aliasSensitiveVisits = 0L
+
+    def rewrite(term: Term): Term = {
+      val cached = memo.get(term)
+      if (cached != null) return cached
+
+      val before = aliasSensitiveVisits
+      val result = term match {
+        case v: Var => replacements.getOrElse(v, v)
+        case _: HasVarRepr | _: Quantification =>
+          aliasSensitiveVisits += 1
+          term.replace(replacements)
+        case _ => term.transform { case child if child ne term => rewrite(child) }()
+      }
+      // A cached ancestor would also share its rebuilt descendants.
+      if (before == aliasSensitiveVisits) memo.put(term, result)
+      result
+    }
+
+    rewrite(root)
+  }
+
   /** @see [[viper.silver.ast.utility.Simplifier.simplify]] */
   def transform[T <: Term](term: T,
                            pre: PartialFunction[Term, Term] = PartialFunction.empty)
