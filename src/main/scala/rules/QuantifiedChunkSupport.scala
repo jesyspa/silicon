@@ -2,15 +2,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 //
-// Copyright (c) 2011-2019 ETH Zurich.
+// Copyright (c) 2011-2026 ETH Zurich.
 
 package viper.silicon.rules
 
+import viper.silver.ast
+import viper.silver.ast.NoPosition
+import viper.silver.dependencyAnalysis.{NoDependencyAnalysisMerge, OriginType, StringDependencyAnalysisSourceInfo}
+import viper.silver.parser.PUnknown
+import viper.silver.reporter.InternalWarningMessage
+import viper.silver.verifier.reasons.{InsufficientPermission, MagicWandChunkNotFound}
+import viper.silver.verifier.{ErrorReason, PartialVerificationError}
+
 import viper.silicon
-import viper.silicon.debugger.DebugExp
 import viper.silicon.Config.ExhaleMode
 import viper.silicon.Map
 import viper.silicon.common.collections.immutable.InsertionOrderedSet
+import viper.silicon.debugger.{AnyDebugNode, DebugExp, DebugGroup}
 import viper.silicon.dependencyAnalysis._
 import viper.silicon.interfaces.VerificationResult
 import viper.silicon.logger.records.data.CommentRecord
@@ -26,16 +34,7 @@ import viper.silicon.supporters.functions.{FunctionRecorder, NoopFunctionRecorde
 import viper.silicon.utils.ast.{BigAnd, buildMinExp}
 import viper.silicon.utils.freshSnap
 import viper.silicon.utils.notNothing.NotNothing
-import viper.silicon.utils.freshSnap
 import viper.silicon.verifier.Verifier
-import viper.silver.ast
-import viper.silver.ast.TrueLit
-import viper.silver.ast.NoPosition
-import viper.silver.dependencyAnalysis.{OriginType, NoDependencyAnalysisMerge, StringDependencyAnalysisSourceInfo}
-import viper.silver.parser.PUnknown
-import viper.silver.reporter.InternalWarningMessage
-import viper.silver.verifier.reasons.{InsufficientPermission, MagicWandChunkNotFound}
-import viper.silver.verifier.{ErrorReason, PartialVerificationError, VerificationError}
 
 import scala.collection.immutable.ArraySeq
 import scala.reflect.ClassTag
@@ -281,7 +280,9 @@ trait QuantifiedChunkSupport extends SymbolicExecutionRules {
    * @param v The verifier to use.
    * @return A tuple (fr, sm, def) of functionRecorder, a snapshot map sm and a term def constraining sm.
    */
-  def combineFieldSnapshotMaps(fr: FunctionRecorder, field: String, fqvars: Seq[Var],t1: Term, t2: Term, p1: Term, p2: Term, v: Verifier): (FunctionRecorder, Term, Term)
+  def combineFieldSnapshotMaps(fr: FunctionRecorder, field: String,
+                               fqvars: Seq[Var],t1: Term, t2: Term, p1: Term, p2: Term, v: Verifier)
+                               : (FunctionRecorder, Term, Term)
 
   /** Merge the snapshots of two quantified heap chunks that denote the same predicate
    *
@@ -712,15 +713,13 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
     val analysisInfos = v.decider.defaultAnalysisInfos.withInfo(StringDependencyAnalysisSourceInfo.createUnique("summarizing heap"), OriginType.Internal)
     Verifier.config.mapCache(s.pmCache.get(resource, relevantChunks)) match {
       case Some(pmDef) =>
-        v.decider.assume(pmDef.valueDefinitions, Option.when(debugOn)(DebugExp.createInstance("value definitions", isInternal_ = true)),
-          enforceAssumption = false, analysisInfos = analysisInfos)
+        v.decider.assume(pmDef.valueDefinitions, Option.when(debugOn)(DebugGroup.awaitChildren("value definitions")), isInternal = true, enforceAssumption = false, analysisInfos)
         (pmDef, s.pmCache)
       case _ =>
         val (pm, valueDef) =
           quantifiedChunkSupporter.summarisePerm(s, relevantChunks, formalQVars, resource, smDef, v)
         val pmDef = PermMapDefinition(resource, pm, valueDef)
-        v.decider.assume(valueDef, Option.when(debugOn)(DebugExp.createInstance("value definitions", isInternal_ = true)),
-          enforceAssumption = false, analysisInfos=analysisInfos)
+        v.decider.assume(valueDef, Option.when(debugOn)(DebugGroup.awaitChildren("value definitions")), isInternal = true, enforceAssumption = false, analysisInfos)
         (pmDef, s.pmCache + ((resource, relevantChunks) -> pmDef))
     }
   }
@@ -764,8 +763,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
           case None =>
             val comment = "Definitional axioms for snapshot map domain"
             v.decider.prover.comment(comment)
-            v.decider.assume(smDef.domainDefinitions, Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)),
-              enforceAssumption = false, analysisInfos = analysisInfos)
+            v.decider.assume(smDef.domainDefinitions, Option.when(debugOn)(DebugGroup.awaitChildren(comment)), isInternal = true, enforceAssumption = false, analysisInfos)
           case Some(_instantiations) =>
             // TODO: Avoid pattern matching on resource
             val instantiations = resource match {
@@ -774,19 +772,20 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             }
 
             val comment = "Definitional axioms for snapshot map domain (instantiated)"
+            val debugGroup = Option.when(debugOn)(DebugGroup.awaitChildren(comment))
             v.decider.prover.comment(comment)
             // TODO: Avoid cast to Quantification
             v.decider.assume(smDef.domainDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations, preserveSharing)),
-              Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)), enforceAssumption = false, analysisInfos=analysisInfos)
+              debugGroup, isInternal = true, enforceAssumption = false, analysisInfos)
         }
       }
 
       optQVarsInstantiations match {
         case None =>
           val comment = "Definitional axioms for snapshot map values"
+          val debugGroup = Option.when(debugOn)(DebugGroup.awaitChildren(comment))
           v.decider.prover.comment(comment)
-          v.decider.assume(smDef.valueDefinitions, Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)),
-            enforceAssumption = false, analysisInfos = analysisInfos)
+          v.decider.assume(smDef.valueDefinitions, debugGroup, isInternal = true, enforceAssumption = false, analysisInfos)
         case Some(_instantiations) =>
           // TODO: Avoid pattern matching on resource
           val instantiations = resource match {
@@ -795,10 +794,11 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
           }
 
           val comment = "Definitional axioms for snapshot map values (instantiated)"
+          val debugGroup = Option.when(debugOn)(DebugGroup.awaitChildren(comment))
           v.decider.prover.comment(comment)
           // TODO: Avoid cast to Quantification
           v.decider.assume(smDef.valueDefinitions.map(_.asInstanceOf[Quantification].instantiate(instantiations, preserveSharing)),
-            Option.when(debugOn)(DebugExp.createInstance(comment, true)), enforceAssumption = false, analysisInfos=analysisInfos)
+            debugGroup, isInternal = true, enforceAssumption = false, analysisInfos)
       }
     }
 
@@ -883,8 +883,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               tTriggers: Seq[Trigger],
               auxGlobals: Seq[Term],
               auxNonGlobals: Seq[Quantification],
-              auxGlobalsExp: Option[InsertionOrderedSet[DebugExp]],
-              auxNonGlobalsExp: Option[InsertionOrderedSet[DebugExp]],
+              auxGlobalsExp: Option[InsertionOrderedSet[AnyDebugNode]],
+              auxNonGlobalsExp: Option[InsertionOrderedSet[AnyDebugNode]],
               tCond: Term,
               eCond: Option[ast.Exp],
               tArgs: Seq[Term],
@@ -977,16 +977,15 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
     val analysisInfosGlobals = v.decider.defaultAnalysisInfos
       .withInfo(StringDependencyAnalysisSourceInfo(commentGlobals, NoPosition), OriginType.Internal)
       .withMergeInfo(NoDependencyAnalysisMerge())
-    v.decider.assume(auxGlobals, Option.when(debugOn)(DebugExp.createInstance(description=commentGlobals, children=auxGlobalsExp.get)),
-      enforceAssumption = false, analysisInfos=analysisInfosGlobals)
+    v.decider.assume(auxGlobals, Option.when(debugOn)(DebugGroup(commentGlobals, auxGlobalsExp.get)),
+      enforceAssumption = false, analysisInfos = analysisInfosGlobals)
 
     val commentNonGlobals = "Nested auxiliary terms: non-globals"
+    val debugNonGlobals = Option.when(debugOn)(DebugGroup(commentNonGlobals, auxNonGlobalsExp.get))
     v.decider.prover.comment(commentNonGlobals)
     v.decider.assume(
-      auxNonGlobals.map(_.copy(
-        vars = effectiveTriggersQVars,
-        triggers = effectiveTriggers)),
-      Option.when(debugOn)(DebugExp.createInstance(description=commentNonGlobals, children=auxNonGlobalsExp.get)),
+      auxNonGlobals.map(_.copy(vars = effectiveTriggersQVars, triggers = effectiveTriggers)),
+      debugNonGlobals,
       enforceAssumption = false, analysisInfos = analysisInfos.overrideDependencyType(OriginType.Internal))
 
     val nonNegImplication = Implies(tCond, perms.IsNonNegative(tPerm))
@@ -1022,9 +1021,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             val comment = "Definitional axioms for inverse functions"
             v.decider.prover.comment(comment)
             v.decider.assumeDefinition(inv.definitionalAxioms.map(a => FunctionPreconditionTransformer.transform(a, s.program)),
-              Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)), analysisInfos=analysisInfos)
-            v.decider.assumeDefinition(inv.definitionalAxioms,
-              Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)), analysisInfos=analysisInfos)
+              Option.when(debugOn)(DebugGroup.awaitChildren(comment)), analysisInfos)
+            v.decider.assumeDefinition(inv.definitionalAxioms, Option.when(debugOn)(DebugGroup.awaitChildren(comment)), analysisInfos)
 
             val resourceDescription = Resources.resourceDescriptions(ch.resourceID)
             val interpreter = new QuantifiedPropertyInterpreter
@@ -1043,7 +1041,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
                 triggers = effectiveTriggers,
                 qidPrefix = qid
               )
-              v.decider.assume(pcsForChunk, pcsForChunkExp, pcsForChunkExp, analysisInfos.overrideDependencyType(OriginType.Internal))
+              v.decider.assume(pcsForChunk, Option.when(debugOn)(DebugExp.awaitTerm(pcsForChunkExp, pcsForChunkExp)),
+                analysisInfos.overrideDependencyType(OriginType.Internal))
             })
             val (fr1, h1) = v.stateConsolidator(s).merge(s.functionRecorder, s, s.h, Heap(Seq(ch)), v, v.decider.defaultAnalysisInfos)
 
@@ -1068,7 +1067,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               val qvarsToInv = inv.qvarsToInversesOf(codomainVars)
               val condOfInv = tCond.replace(qvarsToInv)
               v.decider.assume(Forall(codomainVars, Implies(condOfInv, trigger), Trigger(inv.inversesOf(codomainVars))),
-                Option.when(debugOn)(DebugExp.createInstance("Inverse Trigger", true)), analysisInfos.overrideDependencyType(OriginType.Trigger))
+                Option.when(debugOn)(DebugExp.awaitTerm("Inverse Trigger", isInternal = true)),
+                analysisInfos.overrideDependencyType(OriginType.Trigger))
               val newFuncRec = fr1.recordFvfAndDomain(smDef1)
               (smCache1, newFuncRec)
             } else {
@@ -1081,7 +1081,9 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             Q(s1, v)
           case false =>
             val failure = createFailure(pve dueTo notInjectiveReason, v, s, receiverInjectivityCheck, "QP receiver is injective")
-            recordFailedAssertion(s, v, completeReceiverInjectivityCheck, None, None, analysisInfos)
+            val debugFail = Option.when(debugOn)(
+              DebugExp.awaitTerm("QP receiver injectivity (failed, assumed to continue)", isInternal = true))
+            recordFailedAssertion(s, v, completeReceiverInjectivityCheck, debugFail, analysisInfos)
             if (s.retryLevel == 0 && v.reportFurtherErrors()) failure combine Q(s, v) else failure
         }
       case false =>
@@ -1112,9 +1114,9 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
     val smDef2 = SnapshotMapDefinition(resource, sm, Seq(smValueDef), Seq())
     val comment = "Definitional axioms for singleton-SM's value"
     v.decider.prover.comment(comment)
-    v.decider.assumeDefinition(smValueDef, Option.when(debugOn)(DebugExp.createInstance(comment, isInternal_ = true)), analysisInfos)
+    v.decider.assumeDefinition(smValueDef, Option.when(debugOn)(DebugExp.awaitTerm(comment, isInternal = true)), analysisInfos)
     val ch = quantifiedChunkSupporter.createSingletonQuantifiedChunk(formalQVars, formalQVarsExp, resource, tArgs, eArgs, tPerm, ePerm, sm,
-      Some(s.qpTag.getOrElse(v.counter(this).next())), s.program, v, analysisInfos.forChunk)
+        Some(s.qpTag.getOrElse(v.counter(this).next())), s.program, v, analysisInfos.forChunk)
 
     val s1 = if (mergeAndTrigger) {
       val (fr1, h1) = v.stateConsolidator(s).merge(s.functionRecorder, s, s.h, Heap(Seq(ch)), v, v.decider.defaultAnalysisInfos)
@@ -1122,7 +1124,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
       val interpreter = new NonQuantifiedPropertyInterpreter(h1.values, v)
       val resourceDescription = Resources.resourceDescriptions(ch.resourceID)
       val pcs = interpreter.buildPathConditionsForChunk(ch, resourceDescription.instanceProperties(s.mayAssumeUpperBounds))
-      pcs.foreach(p => v.decider.assume(p._1, Option.when(debugOn)(DebugExp.createInstance(p._2, p._2)), analysisInfos))
+      pcs.foreach(p => v.decider.assume(p._1, Option.when(debugOn)(DebugExp.awaitTerm(p._2, p._2)), analysisInfos))
 
       val smCache1 = if (s.isUsedAsTrigger(resource)) {
         val (relevantChunks, _) =
@@ -1130,7 +1132,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
         val (smDef1, smCache1) =
           quantifiedChunkSupporter.summarisingSnapshotMap(
             s, resource, formalQVars, relevantChunks, v)
-        v.decider.assume(resourceTriggerFactory(smDef1.sm), Option.when(debugOn)(DebugExp.createInstance("Resource Trigger", true)),
+        v.decider.assume(resourceTriggerFactory(smDef1.sm), Option.when(debugOn)(DebugExp.awaitTerm("Resource Trigger", true)),
           analysisInfos.overrideDependencyType(OriginType.Trigger))
         smCache1
       } else {
@@ -1159,8 +1161,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               tTriggers: Seq[Trigger],
               auxGlobals: Seq[Term],
               auxNonGlobals: Seq[Quantification],
-              auxGlobalsExp: Option[InsertionOrderedSet[DebugExp]],
-              auxNonGlobalsExp: Option[InsertionOrderedSet[DebugExp]],
+              auxGlobalsExp: Option[InsertionOrderedSet[AnyDebugNode]],
+              auxNonGlobalsExp: Option[InsertionOrderedSet[AnyDebugNode]],
               tCond: Term,
               eCond: Option[ast.Exp],
               tArgs: Seq[Term],
@@ -1208,28 +1210,27 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
          inverseFunctions.axiomInversesOfInvertibles.vars)
     }
 
-    val comment = "Nested auxiliary terms: globals"
-    v.decider.prover.comment(comment)
-    v.decider.assume(auxGlobals, Option.when(debugOn)(DebugExp.createInstance(description=comment, children=auxGlobalsExp.get)),
+    val commentGlobals = "Nested auxiliary terms: globals"
+    v.decider.prover.comment(commentGlobals)
+    v.decider.assume(auxGlobals, Option.when(debugOn)(DebugGroup(commentGlobals, auxGlobalsExp.get)),
       enforceAssumption = false,
       analysisInfos = v.decider.defaultAnalysisInfos
-        .withInfo(StringDependencyAnalysisSourceInfo.createUnique(comment), OriginType.Internal))
+        .withInfo(StringDependencyAnalysisSourceInfo.createUnique(commentGlobals), OriginType.Internal))
 
-    val comment2 = "Nested auxiliary terms: non-globals"
-    v.decider.prover.comment(comment2)
+    val commentNonGlobals = "Nested auxiliary terms: non-globals"
+    val debugNonGlobals = Option.when(debugOn)(DebugGroup(commentNonGlobals, auxNonGlobalsExp.get))
+    v.decider.prover.comment(commentNonGlobals)
     optTrigger match {
       case None =>
         /* No explicit triggers provided */
         v.decider.assume(
-          auxNonGlobals.map(_.copy(
-            vars = effectiveTriggersQVars,
-            triggers = effectiveTriggers)),
-          Option.when(debugOn)(DebugExp.createInstance(description=comment2, children=auxNonGlobalsExp.get)),
-          enforceAssumption = false, analysisInfos = analysisInfos.overrideDependencyType(OriginType.Internal))
+          auxNonGlobals.map(_.copy(vars = effectiveTriggersQVars, triggers = effectiveTriggers)),
+          debugNonGlobals,
+          enforceAssumption = false,
+          analysisInfos.overrideDependencyType(OriginType.Internal))
       case Some(_) =>
         /* Explicit triggers were provided. */
-        v.decider.assume(auxNonGlobals, Option.when(debugOn)(DebugExp.createInstance(description=comment2, children=auxNonGlobalsExp.get)),
-          enforceAssumption = false, analysisInfos = analysisInfos.overrideDependencyType(OriginType.Internal))
+        v.decider.assume(auxNonGlobals, debugNonGlobals, enforceAssumption = false, analysisInfos = analysisInfos.overrideDependencyType(OriginType.Internal))
     }
 
     val nonNegImplication = Implies(tCond, perms.IsNonNegative(tPerm))
@@ -1272,7 +1273,8 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             qidPrefix = qid,
             program = s.program)
         v.decider.prover.comment("Check receiver injectivity")
-        val completeReceiverInjectivityCheck = Implies(FunctionPreconditionTransformer.transform(receiverInjectivityCheck, s.program), receiverInjectivityCheck)
+        val completeReceiverInjectivityCheck = Implies(
+          FunctionPreconditionTransformer.transform(receiverInjectivityCheck, s.program), receiverInjectivityCheck)
         v.decider.assert(completeReceiverInjectivityCheck, analysisInfos) {
           case true =>
             val qvarsToInvOfLoc = inverseFunctions.qvarsToInversesOf(formalQVars)
@@ -1282,25 +1284,26 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
             // ME: We include the following condition to make sure the arguments are contained in the condition (and
             // can trigger other quantifiers) even if neither tCond not loss term mention the arguments.
             val argumentsMatch = And(formalQVars.zip(argsOfInvOfLoc).map(va => va._1 === va._2))
-            val argumentsMatchExp = formalQVarsExp.map(qv => BigAnd(qv.zip(eArgs.get).map(va => ast.EqCmp(va._1.localVar, va._2)(va._1.pos, va._1.info, va._1.errT))))
+            val argumentsMatchExp = formalQVarsExp.map(qv => BigAnd(qv.zip(eArgs.get).map(va =>
+              ast.EqCmp(va._1.localVar, va._2)(va._1.pos, va._1.info, va._1.errT))))
 
             v.decider.prover.comment("Definitional axioms for inverse functions")
 
             v.decider.assume(inverseFunctions.definitionalAxioms.map(a => FunctionPreconditionTransformer.transform(a, s.program)),
-              Option.when(debugOn)(DebugExp.createInstance("Inverse Function Axioms",
-                isInternal_ = true)), enforceAssumption = false, analysisInfos = analysisInfos)
+              Option.when(debugOn)(DebugGroup.awaitChildren("Preconditions for inverse function axioms")),
+              isInternal = true, enforceAssumption = false, analysisInfos)
             v.decider.assume(inverseFunctions.definitionalAxioms,
-              Option.when(debugOn)(DebugExp.createInstance("Inverse function axiom", isInternal_ = true)),
-              enforceAssumption = false, analysisInfos = analysisInfos)
+              Option.when(debugOn)(DebugGroup.awaitChildren("Inverse function axioms")),
+              isInternal = true, enforceAssumption = false, analysisInfos)
 
             if (s.isUsedAsTrigger(resource)){
+              val debugGroup = Option.when(debugOn)(DebugGroup.awaitChildren("Inverse Function"))
               v.decider.assume(
                 Seq(Forall(
                   formalQVars,
                   Implies(condOfInvOfLoc, ResourceTriggerFunction(resource, smDef1.get.sm, formalQVars, s.program)),
                   Trigger(inverseFunctions.inversesOf(formalQVars)))),
-                Option.when(debugOn)(DebugExp.createInstance("Inverse Function",
-                  isInternal_ = true)), enforceAssumption = false, analysisInfos=analysisInfos)
+                debugGroup, isInternal = true, enforceAssumption = false, analysisInfos)
             }
 
 
@@ -1371,7 +1374,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
                     analysisInfos.forExhaledChunk,
                     projectionAllowed(s3, resource)
                   )
-                  val debugExp = Option.when(debugOn)(DebugExp.createInstance("Inverse functions for quantified permission", true))
+                  val debugExp = Option.when(debugOn)(DebugExp.awaitTerm("Inverse functions for quantified permission", true))
                   v.decider.assume(FunctionPreconditionTransformer.transform(inverseFunctions.axiomInvertiblesOfInverses, s3.program), debugExp, analysisInfos)
                   v.decider.assume(inverseFunctions.axiomInvertiblesOfInverses, debugExp, analysisInfos)
                   val substitutedAxiomInversesOfInvertibles = inverseFunctions.axiomInversesOfInvertibles.replace(formalQVars, tArgs)
@@ -1465,15 +1468,17 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               executionFlowController.tryOrFail2[Heap, Option[Term]](s.copy(h = h), v)((s0, v0, QS) =>
                 consumeQP(s0.copy(h = s.h), s0.h, v0)(QS))(Q)
             case false =>
-            val failure = createFailure(pve dueTo notInjectiveReason, v, s, receiverInjectivityCheck, "QP receiver injective")
-            recordFailedAssertion(s, v, receiverInjectivityCheck, None, None, analysisInfos)
-            if (s.retryLevel == 0 && v.reportFurtherErrors()) {
-              val snap = v.decider.fresh(v.snapshotSupporter.optimalSnapshotSort(resource, s, v), Option.when(debugOn)(PUnknown()))
-              failure combine Q(s, s.h, if (returnSnap) Some(snap) else None, v)
-            } else {
-              failure
-            }
-          }
+              val failure = createFailure(pve dueTo notInjectiveReason, v, s, receiverInjectivityCheck, "QP receiver injective")
+              val debugFail = Option.when(debugOn)(
+                DebugExp.awaitTerm("QP receiver injectivity (failed, assumed to continue)", isInternal = true))
+              recordFailedAssertion(s, v, receiverInjectivityCheck, debugFail, analysisInfos)
+              if (s.retryLevel == 0 && v.reportFurtherErrors()) {
+                val snap = v.decider.fresh(v.snapshotSupporter.optimalSnapshotSort(resource, s, v), Option.when(debugOn)(PUnknown()))
+                failure combine Q(s, s.h, if (returnSnap) Some(snap) else None, v)
+              } else {
+                failure
+              }
+        }
         case false =>
           val failure = createFailure(pve dueTo negativePermissionReason, v, s, nonNegTerm, nonNegExp)
           recordFailedAssertion(s, v, nonNegTerm, nonNegExp, nonNegExp, analysisInfos)
@@ -1788,7 +1793,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
           if (constrainPermissions) {
             v.decider.prover.comment(s"Constrain original permissions $perms")
 
-            v.decider.assume(permissionConstraint, permissionConstraintExp, permissionConstraintExp, analysisInfos)
+            v.decider.assume(permissionConstraint, Option.when(debugOn)(DebugExp.awaitTerm(permissionConstraintExp, permissionConstraintExp)), analysisInfos)
             remainingChunks =
               remainingChunks :+ v.chunkFactory.permMinus(ch, permsTaken, permsTakenExp, analysisInfos)
           } else {
@@ -2275,7 +2280,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               val result = v.decider.check(And(equalityCond, equalityTerm), Verifier.config.checkTimeout(), analysisInfos)
               if (result) {
                 // Learn the equality
-                val debugExp = Option.when(debugOn)(DebugExp.createInstance("Chunks alias", isInternal_ = true))
+                val debugExp = Option.when(debugOn)(DebugExp.awaitTerm("Chunks alias", true))
                 v.decider.assume(equalityTerm, debugExp, analysisInfos.overrideDependencyType(OriginType.Internal))
               }
               result
@@ -2301,7 +2306,7 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
               val result = v.decider.check(equalityTerm, Verifier.config.checkTimeout(), analysisInfos)
               if (result) {
                 // Learn the equality
-                val debugExp = Option.when(debugOn)(DebugExp.createInstance("Chunks alias", isInternal_ = true))
+                val debugExp = Option.when(debugOn)(DebugExp.awaitTerm("Chunks alias", true))
                 v.decider.assume(equalityTerm, debugExp, analysisInfos.overrideDependencyType(OriginType.Internal))
               }
               result
@@ -2341,7 +2346,9 @@ object quantifiedChunkSupporter extends QuantifiedChunkSupport {
   }
 
   // Based on StateConsolidator#combineSnapshots
-  override def combinePredicateSnapshotMaps(fr: FunctionRecorder, predicate: String, qVars: Seq[Var], fqvars: Seq[Var], t1: Term, t2: Term, p1: Term, p2: Term, v: Verifier): (FunctionRecorder, Term, Term) = {
+  override def combinePredicateSnapshotMaps(fr: FunctionRecorder, predicate: String, qVars: Seq[Var], fqvars: Seq[Var],
+                                            t1: Term, t2: Term, p1: Term, p2: Term, v: Verifier)
+                                            : (FunctionRecorder, Term, Term) = {
     val lookupT1 = PredicateLookup(predicate, t1, qVars)
     val lookupT2 = PredicateLookup(predicate, t2, qVars)
     val (fr2, sm, smDef, triggers) = (IsPositive(p1), IsPositive(p2)) match {
