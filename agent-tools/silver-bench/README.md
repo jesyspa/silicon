@@ -61,8 +61,8 @@ With `compute` on `PATH`, `run-arm.sh`, `run-pair.sh`, `sched.py` and `after.sh`
 compute's report, with the verdict and the CPUs used, in `RESULT.compute.json`, written when the whole
 benchmark ends. A result without one has no verdict.
 
-The verdict currently reads `disturbed` on every run: the JVMs run in their own memory-limited scopes, and
-compute counts CPU time outside its own scope as other load.
+A `disturbed` verdict marks a run not to trust; `other_cpu_percent` in the report is the share of the reserved
+CPUs that other load used.
 
 ## Separate-JVM rounds (older method)
 

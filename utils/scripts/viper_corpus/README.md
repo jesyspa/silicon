@@ -17,7 +17,7 @@ Warm runners (`run.py --warm`, `night.py`) default to `-Xss512m`, `-XX:G1Periodi
 
 Runner scopes go in the user slice `--slice` (default `silicon.slice`). Its `MemoryMax` bounds all Silicon work on the host together; set it once with `systemctl --user set-property silicon.slice MemoryMax=40G MemorySwapMax=0`. Run other Silicon jobs (builds, test suites) in the same slice with `systemd-run --user --scope --slice=silicon.slice`. `night.py` keeps one runner per arm in every lane, so size `-Xmx`, `memory_max_size` and the lane count to fit: about lanes x (heap + Z3 limit) + idle runners x 0.4 GB.
 
-With `compute` on `PATH`, `night.py` runs under `compute bench --cores`: its lanes move from `--lanes` to reserved cores, keeping each lane's core and CPU count, and each result gets compute's report as `compute` when the run ends. The verdict currently reads `disturbed` on every run: the runners have their own memory-limited scopes, and compute counts CPU time outside its own scope as other load.
+With `compute` on `PATH`, `night.py` runs under `compute bench --cores`: its lanes move from `--lanes` to reserved cores, keeping each lane's core and CPU count, and each result gets compute's report as `compute` when the run ends. A `disturbed` verdict marks a run not to trust; `other_cpu_percent` in the report is the share of the reserved CPUs that other load used.
 
 Each script has `--help`. Keep corpus files, manifests, and run output outside the repository.
 
