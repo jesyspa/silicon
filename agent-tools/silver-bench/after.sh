@@ -3,6 +3,10 @@
 # ($BENCH_CPUS, default "6 7"). Needs $BENCH_DIR.
 S=${BENCH_DIR:?set BENCH_DIR to the work directory}; TOOL=$(cd "$(dirname "$0")" && pwd)
 read -r C1 C2 <<< "${BENCH_CPUS:-6 7}"
+# One reservation for both lanes: compute runs one benchmark at a time.
+if [ -z "${BENCH_COMPUTE_NOTES:-}" ] && command -v compute >/dev/null; then
+  exec python3 $TOOL/../../utils/scripts/under_compute.py "$C1;$C2" -- env 'BENCH_CPUS={0} {1}' "$TOOL/after.sh"
+fi
 mkdir -p $S/prof $S/runs
 JFR="-XX:FlightRecorderOptions=stackdepth=256"
 $TOOL/run-arm.sh BASE $C1 $S/subset.txt $S/prof/BASE.jsonl 1 1 $S/warm300.txt $JFR -XX:StartFlightRecording=filename=$S/prof/BASE.jfr,settings=profile > $S/prof/BASE.log 2>&1 &

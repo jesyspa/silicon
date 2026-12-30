@@ -54,6 +54,16 @@ For profiles, run `./profsum.py $BENCH_DIR/prof/FULL.jfr 10`. It prints the shar
 Silver methods per phase, and inclusive shares of notable subsystems. To parse the recording it uses `jfrstacks.py`
 (`$JFRSTACKS`, default `~/data/viper-corpus-results/lazy-optional-20261120/bin/jfrstacks.py`).
 
+## Under compute
+
+With `compute` on `PATH`, `run-arm.sh`, `run-pair.sh`, `sched.py` and `after.sh` run under
+`compute bench --cores` and pin to the reserved cores instead of the CPUs given. Each result file gets
+compute's report, with the verdict and the CPUs used, in `RESULT.compute.json`, written when the whole
+benchmark ends. A result without one has no verdict.
+
+The verdict currently reads `disturbed` on every run: the JVMs run in their own memory-limited scopes, and
+compute counts CPU time outside its own scope as other load.
+
 ## Separate-JVM rounds (older method)
 
 `sched.py ROUNDS FIRST_ROUND` runs every arm once per round through `run-arm.sh`, one JVM per arm, on two pinned

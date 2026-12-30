@@ -34,12 +34,14 @@ import random
 import shlex
 import shutil
 import statistics
+import sys
 import threading
 import time
 from types import SimpleNamespace
 
 import run
 from run import bench, sha256
+import under_compute  # found through the path that run adds
 
 
 def parse_arm(text):
@@ -337,6 +339,7 @@ def execute(args, arms, manifests):
             if key in done:
                 raise ValueError('duplicate result: ' + ' '.join(map(str, key)))
             done.add(key)
+        under_compute.note(len(done))
         by_name = {a['name']: a for a in arms}
         seeds, files = args.seeds, {}
         if getattr(args, 'profile', None):
@@ -445,7 +448,23 @@ def execute(args, arms, manifests):
                 raise OSError(f'all lanes failed warm-up; {len(tasks)} tasks remain resumable')
 
 
+def record_report(directory, start, report):
+    """Store compute's report in each result from line `start` on."""
+    with (directory / '.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        results = directory / 'results.jsonl'
+        if not results.exists():  # the run failed before its first task
+            return
+        lines = results.read_text().splitlines(keepends=True)
+        lines[start:] = [json.dumps(dict(json.loads(line), compute=report), sort_keys=True) + '\n'
+                         if line.endswith('\n') else line for line in lines[start:]]
+        temporary = results.with_suffix('.tmp')
+        temporary.write_text(''.join(lines))
+        temporary.replace(results)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--corpus-root', required=True, type=Path)
@@ -541,6 +560,16 @@ def main(argv=None):
                          *['--jvm-arg=' + t for t in args.jvm_arg + arm['jvm_arg']],
                          *['--verifier-arg=' + t for t in args.verifier_arg + arm['verifier_arg']]])
     try:
+        if under_compute.wanted():
+            code, report, noted = under_compute.bench(
+                args.lanes, [sys.executable, str(Path(__file__).resolve()), *argv])
+            if report and noted:
+                record_report(args.output_directory, int(noted[0]), report)
+            if code:
+                parser.exit(code)
+            return
+        if under_compute.inside():
+            args.lanes = under_compute.assign(args.lanes)
         execute(args, arms, [run.load_manifest(m, args.corpus_root) for m in args.manifest])
     except (OSError, ValueError) as exc:
         parser.exit(1, str(exc) + '\n')

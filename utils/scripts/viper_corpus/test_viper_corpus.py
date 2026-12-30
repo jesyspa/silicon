@@ -17,10 +17,14 @@ import night
 import noise
 import run
 import tiers
+import under_compute
 
 
 class CorpusTests(unittest.TestCase):
     def setUp(self):
+        no_compute = patch.object(under_compute, 'wanted', return_value=False)
+        no_compute.start()
+        self.addCleanup(no_compute.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -476,6 +480,35 @@ for line in sys.stdin:
         row = dict(path='x', group='A', sha256='h', outcome='crash')
         metrics = compare.compare({'x': row}, {'x': row})['groups']['A']['metrics']
         self.assertIsNone(metrics['wall_s']['geometric_mean_ratio'])
+
+    def test_lanes_move_to_reserved_cores_keeping_their_shape(self):
+        core = lambda cpu: (cpu % 8, cpu % 8 + 8)
+        with patch.object(under_compute, 'siblings', core), \
+                patch.object(os, 'sched_getaffinity', return_value={0, 8, 1, 9, 2, 10}):
+            self.assertEqual(under_compute.assign(['6', '3,11']), ['0', '1,9'])
+
+    def test_compute_report_reaches_the_new_results_only(self):
+        fake = self.root / 'compute'
+        fake.write_text('''#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+"$@"
+code=$?
+echo '{"verdict":"clean","cpus":[0]}' >&2
+exit $code
+''')
+        fake.chmod(0o755)
+        results = self.root / 'results.jsonl'
+        results.write_text('{"path": "old"}\n{"path": "new"}\n')
+        with patch.dict(os.environ, PATH=f'{self.root}:{os.environ["PATH"]}'), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code, report, noted = under_compute.bench(
+                ['0'], ['sh', '-c', 'echo 1 >> "$BENCH_COMPUTE_NOTES"; exit 3'])
+        self.assertEqual((code, report['verdict'], noted), (3, 'clean', ['1']))
+        night.record_report(self.root, int(noted[0]), report)
+        old, new = map(json.loads, results.read_text().splitlines())
+        self.assertNotIn('compute', old)
+        self.assertEqual(new['compute'], report)
 
     def test_night_plan_runs_every_arm_and_seed_of_a_file_together(self):
         a = [dict(path=f'A/{i}.vpr') for i in range(4)]
